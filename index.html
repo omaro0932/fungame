@@ -1,0 +1,900 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <!-- Bootloader: run the game inside a sandboxed iframe to isolate from extensions -->
+    <script>
+    (function(){
+      try {
+        // If we're already inside an iframe or we already marked as sandboxed, do nothing
+        if (window.top !== window || location.hash.indexOf('sandboxed') !== -1) return;
+
+        // Create sandboxed iframe that does not share origin; most extensions will not inject into srcdoc
+        var iframe = document.createElement('iframe');
+        iframe.setAttribute('sandbox', 'allow-scripts allow-pointer-lock allow-popups allow-popups-to-escape-sandbox');
+        iframe.style.position = 'fixed';
+        iframe.style.inset = '0';
+        iframe.style.width = '100%';
+        iframe.style.height = '100%';
+        iframe.style.border = '0';
+        iframe.style.margin = '0';
+        iframe.style.padding = '0';
+        iframe.style.background = '#000';
+
+        // Clone current document into the iframe, but tag it as sandboxed via hash so we don't nest
+        var html = document.documentElement.outerHTML;
+        // Inject a small marker to set the sandboxed hash ASAP in the child
+        var marker = '<script>(function(){try{ if(location.hash.indexOf("sandboxed")===-1){ location.hash = "sandboxed"; } }catch(e){} })();<\/script>';
+        html = html.replace('<head>', '<head>' + marker);
+
+        iframe.srcdoc = html;
+
+        // Replace current document body with just the iframe
+        document.documentElement.style.background = '#000';
+        document.body.innerHTML = '';
+        document.body.style.margin = '0';
+        document.body.style.padding = '0';
+        document.body.appendChild(iframe);
+      } catch (e) {
+        // If anything goes wrong, fail open so the game still runs without sandboxing
+      }
+    })();
+    </script>
+
+    <!-- Early predefinition to avoid strict redefinition of isZerion by extensions -->
+    <script>
+    (function(){
+      try {
+        const d = Object.getOwnPropertyDescriptor(window, 'isZerion');
+        if (!d) {
+          Object.defineProperty(window, 'isZerion', { value: false, configurable: true, writable: true });
+        }
+      } catch(_) {}
+    })();
+    </script>
+
+    <!-- Compatibility shim to keep gameplay running if a browser extension throws 'Cannot redefine property: isZerion' -->
+    <script>
+    (function(){
+      try {
+        const _defineProperty = Object.defineProperty;
+        Object.defineProperty = function(target, prop, descriptor){
+          if (prop === 'isZerion') {
+            try {
+              return _defineProperty(target, prop, descriptor);
+            } catch (e) {
+              const msg = e && (e.message || String(e));
+              if (msg && msg.includes('Cannot redefine property: isZerion')) {
+                try {
+                  const current = Object.getOwnPropertyDescriptor(target, prop);
+                  if (current && current.configurable) { try { delete target[prop]; } catch(_){} }
+                  if (descriptor) descriptor.configurable = true;
+                  return _defineProperty(target, prop, descriptor || { value: undefined, configurable: true, writable: true });
+                } catch(_) { return target && target[prop]; }
+              }
+              throw e;
+            }
+          }
+          return _defineProperty(target, prop, descriptor);
+        };
+      } catch(_) {}
+
+      function isZerionMessage(text){
+        if (!text) return false;
+        try { text = String(text); } catch(_) { return false; }
+        return text.includes('Cannot redefine property: isZerion');
+      }
+
+      window.addEventListener('error', function(e){
+        const msg = e && (e.message || (e.error && e.error.message));
+        if (isZerionMessage(msg)) e.preventDefault();
+      }, true);
+
+      window.addEventListener('unhandledrejection', function(e){
+        const reason = e && (e.reason && (e.reason.message || String(e.reason)));
+        if (isZerionMessage(reason)) e.preventDefault();
+      });
+
+      const prevOnError = window.onerror;
+      window.onerror = function(msg, src, line, col, err){
+        if (isZerionMessage(msg) || (err && isZerionMessage(err.message))) return true;
+        if (typeof prevOnError === 'function') return prevOnError.apply(this, arguments);
+        return false;
+      };
+    })();
+    </script>
+
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Dash & Dodge</title>
+
+    <!-- REQUIRED: Farcade SDK -->
+    <script src="https://cdn.jsdelivr.net/npm/@farcade/game-sdk@latest/dist/index.min.js"></script>
+
+    <style>
+        :root {
+            color-scheme: dark;
+        }
+        html, body {
+            margin: 0;
+            padding: 0;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            background: #000;
+            font-family: system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+            touch-action: none;
+        }
+        #game-root {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            background: #000;
+        }
+        canvas {
+            width: 100%;
+            height: 100%;
+            max-width: 450px; /* portrait focus */
+            aspect-ratio: 2 / 3; /* 400x600 */
+            image-rendering: pixelated;
+            touch-action: none;
+        }
+        .overlay {
+            position: absolute;
+            inset: 0;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            pointer-events: none;
+        }
+        .btn {
+            pointer-events: auto;
+            background: #ffffff10;
+            color: #fff;
+            border: 2px solid #ffffff60;
+            padding: 12px 18px;
+            border-radius: 12px;
+            font-weight: 700;
+            letter-spacing: 0.5px;
+            margin-top: 12px;
+            backdrop-filter: blur(4px);
+        }
+        .hint {
+            color: #ffffffcc;
+            font-size: 14px;
+            margin-top: 8px;
+        }
+    </style>
+
+    <!-- Defensive error suppression for known third-party extension conflict (isZerion) -->
+    <script>
+    (function(){
+      function isZerionMessage(text){
+        if (!text) return false;
+        try { text = String(text); } catch(_) { return false; }
+        return text.includes('Cannot redefine property: isZerion');
+      }
+
+      // Capture generic window errors
+      window.addEventListener('error', function(e){
+        const msg = e && (e.message || (e.error && e.error.message));
+        if (isZerionMessage(msg)) {
+          // Prevent this third-party error from bubbling and disrupting gameplay
+          e.preventDefault();
+        }
+      }, true);
+
+      // Capture unhandled promise rejections
+      window.addEventListener('unhandledrejection', function(e){
+        const reason = e && (e.reason && (e.reason.message || String(e.reason)));
+        if (isZerionMessage(reason)) {
+          e.preventDefault();
+        }
+      });
+
+      // Preserve any existing onerror but swallow the specific error
+      const prevOnError = window.onerror;
+      window.onerror = function(msg, src, line, col, err){
+        if (isZerionMessage(msg) || (err && isZerionMessage(err.message))) {
+          return true; // swallow
+        }
+        if (typeof prevOnError === 'function') {
+          return prevOnError.apply(this, arguments);
+        }
+        return false;
+      };
+    })();
+    </script>
+</head></head>
+<body>
+    <div id="game-root">
+        <canvas id="canvas"></canvas>
+        <div class="overlay" id="ui-overlay" style="display:none"></div>
+    </div>
+
+    <!-- Game Config (editable) -->
+    <script id="game-config" type="application/json">
+    {
+      "colors": {
+        "background": "#0b1020",
+        "player": "#4be3ff",
+        "playerDash": "#a6ff4b",
+        "enemy": "#ff4b6e",
+        "collectible": "#ffd04b",
+        "text": "#ffffff",
+        "trail": "#4be3ff55"
+      },
+      "player": {
+        "speed": 4.0,
+        "dashSpeed": 10.0,
+        "dashDurationMs": 160,
+        "dashCooldownMs": 700,
+        "radius": 12
+      },
+      "enemy": {
+        "spawnIntervalMs": 800,
+        "speedMin": 1.8,
+        "speedMax": 3.8,
+        "sizeMin": 10,
+        "sizeMax": 22
+      },
+      "gameplay": {
+        "scorePerSecond": 10,
+        "coinScore": 50,
+        "difficultyRamp": 0.015,
+        "magnetRange": 60,
+        "magnetStrength": 0.25,
+        "maxCoins": 3
+      },
+      "ui": {
+        "showParticles": true,
+        "showFPS": false
+      },
+      "_meta": {
+        "colors.background": {"type":"color","label":"Background"},
+        "colors.player": {"type":"color","label":"Player"},
+        "colors.playerDash": {"type":"color","label":"Player (Dash)"},
+        "colors.enemy": {"type":"color","label":"Enemy"},
+        "colors.collectible": {"type":"color","label":"Coin"},
+        "colors.text": {"type":"color","label":"Text"},
+        "colors.trail": {"type":"color","label":"Dash Trail"},
+
+        "player.speed": {"type":"number","label":"Move Speed","min":1,"max":10,"step":0.1},
+        "player.dashSpeed": {"type":"number","label":"Dash Speed","min":5,"max":20,"step":0.1},
+        "player.dashDurationMs": {"type":"number","label":"Dash Duration (ms)","min":80,"max":400,"step":10},
+        "player.dashCooldownMs": {"type":"number","label":"Dash Cooldown (ms)","min":200,"max":2000,"step":10},
+        "player.radius": {"type":"number","label":"Player Size","min":6,"max":24,"step":1},
+
+        "enemy.spawnIntervalMs": {"type":"number","label":"Enemy Spawn (ms)","min":300,"max":2000,"step":10},
+        "enemy.speedMin": {"type":"number","label":"Enemy Speed Min","min":0.5,"max":5,"step":0.1},
+        "enemy.speedMax": {"type":"number","label":"Enemy Speed Max","min":1,"max":8,"step":0.1},
+        "enemy.sizeMin": {"type":"number","label":"Enemy Size Min","min":6,"max":30,"step":1},
+        "enemy.sizeMax": {"type":"number","label":"Enemy Size Max","min":8,"max":40,"step":1},
+
+        "gameplay.scorePerSecond": {"type":"number","label":"Score / Second","min":1,"max":50,"step":1},
+        "gameplay.coinScore": {"type":"number","label":"Coin Score","min":5,"max":200,"step":5},
+        "gameplay.difficultyRamp": {"type":"number","label":"Difficulty Ramp","min":0,"max":0.1,"step":0.001},
+        "gameplay.magnetRange": {"type":"number","label":"Coin Magnet Range","min":0,"max":200,"step":1},
+        "gameplay.magnetStrength": {"type":"number","label":"Coin Magnet Strength","min":0,"max":2,"step":0.05},
+        "gameplay.maxCoins": {"type":"number","label":"Max Coins","min":0,"max":10,"step":1},
+
+        "ui.showParticles": {"type":"boolean","label":"Particles"},
+        "ui.showFPS": {"type":"boolean","label":"Show FPS"}
+      }
+    }
+    </script>
+
+    <!-- Game Assets (swappable) -->
+    <script id="game-assets" type="application/json">
+{
+  "sounds": {
+    "dash": "https://remix.gg/blob/ca8ce29a-76a7-43eb-a2ce-94d97a336bcf/Screenshot%202024-06-30%20113745-UAOSgiFCHspW8CIZPJot89iJyzL6Ap.webp?ZBhP",
+    "hit": "https://remix.gg/blob/ca8ce29a-76a7-43eb-a2ce-94d97a336bcf/Screenshot%202024-06-30%20113745-UAOSgiFCHspW8CIZPJot89iJyzL6Ap.webp?ZBhP",
+    "coin": "https://remix.gg/blob/ca8ce29a-76a7-43eb-a2ce-94d97a336bcf/Screenshot%202024-06-30%20113745-UAOSgiFCHspW8CIZPJot89iJyzL6Ap.webp?ZBhP"
+  },
+  "_meta": {
+    "sounds.dash": {
+      "label": "Dash Sound",
+      "category": "SFX"
+    },
+    "sounds.hit": {
+      "label": "Hit Sound",
+      "category": "SFX"
+    },
+    "sounds.coin": {
+      "label": "Coin Sound",
+      "category": "SFX"
+    }
+  }
+}
+    </script>
+
+    <script>
+        let canvas, ctx;
+        let W = 400, H = 600; // internal logical size
+        let gameStarted = false;
+        let gameOver = false;
+        let isMuted = false;
+        let lastTime = 0;
+        let elapsed = 0;
+        let gameScore = 0;
+        let bestScore = 0;
+        let timeSinceStart = 0;
+
+        // Config & assets
+        let CONFIG = {};
+        let ASSETS = {};
+        const SND = { dash: null, hit: null, coin: null };
+
+        // Entities
+        const player = { x: 200, y: 500, vx: 0, vy: 0, r: 12, canDash: true, dashing: false, dashTimer: 0, dashCD: 0 };
+        const enemies = [];
+        const coins = [];
+        const particles = [];
+
+        // Input
+        let pointer = { x: 200, y: 500, down: false };
+
+        function initConfig() {
+            CONFIG = JSON.parse(document.getElementById('game-config').textContent);
+            window.onConfigUpdate?.(CONFIG);
+            window.addEventListener('message', (event) => {
+                if (event.data?.type === 'UPDATE_CONFIG') {
+                    CONFIG = event.data.config;
+                    window.onConfigUpdate?.(CONFIG);
+                }
+                if (event.data?.type === 'UPDATE_ASSETS') {
+                    ASSETS = event.data.assets;
+                    reloadAssets();
+                }
+            });
+        }
+
+        function initAssets() {
+            ASSETS = JSON.parse(document.getElementById('game-assets').textContent);
+            if (ASSETS.sounds?.dash) SND.dash = new Audio(ASSETS.sounds.dash);
+            if (ASSETS.sounds?.hit) SND.hit = new Audio(ASSETS.sounds.hit);
+            if (ASSETS.sounds?.coin) SND.coin = new Audio(ASSETS.sounds.coin);
+        }
+        function reloadAssets() {
+            if (ASSETS.sounds?.dash) {
+                if (!SND.dash) SND.dash = new Audio();
+                SND.dash.src = ASSETS.sounds.dash;
+            }
+            if (ASSETS.sounds?.hit) {
+                if (!SND.hit) SND.hit = new Audio();
+                SND.hit.src = ASSETS.sounds.hit;
+            }
+            if (ASSETS.sounds?.coin) {
+                if (!SND.coin) SND.coin = new Audio();
+                SND.coin.src = ASSETS.sounds.coin;
+            }
+        }
+
+        function playSfx(aud) {
+            if (!aud || isMuted) return;
+            try { aud.currentTime = 0; aud.play(); } catch(e) {}
+        }
+
+        function init() {
+            canvas = document.getElementById('canvas');
+            ctx = canvas.getContext('2d');
+            canvas.width = W;
+            canvas.height = H;
+            initConfig();
+            initAssets();
+            bestScore = Number(localStorage.getItem('dash_best') || 0);
+
+            setupEventListeners();
+
+            // REQUIRED: Signal game is ready
+            window.FarcadeSDK?.singlePlayer?.actions?.ready?.();
+
+            drawStartScreen();
+        }
+
+        function setupEventListeners() {
+            // Farcade events
+            window.FarcadeSDK?.on?.("play_again", () => {
+                resetGame();
+                startGame();
+            });
+            window.FarcadeSDK?.on?.("toggle_mute", (data) => {
+                isMuted = !!data.isMuted;
+            });
+
+            // Pointer/touch
+            const setPos = (e) => {
+                const rect = canvas.getBoundingClientRect();
+                const x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+                const y = (e.touches ? e.touches[0].clientY : e.clientY) - rect.top;
+                // Scale to internal resolution
+                const sx = x * (W / rect.width);
+                const sy = y * (H / rect.height);
+                pointer.x = sx; pointer.y = sy;
+            };
+            canvas.addEventListener('pointerdown', (e) => { pointer.down = true; setPos(e); dash(); });
+            canvas.addEventListener('pointermove', (e) => { setPos(e); });
+            canvas.addEventListener('pointerup', () => { pointer.down = false; });
+            canvas.addEventListener('click', () => { if (!gameStarted && !gameOver) startGame(); });
+            window.addEventListener('keydown', (e) => {
+                if (e.key === ' ') dash();
+                if (!gameStarted && (e.key === 'Enter' || e.key === ' ')) startGame();
+            });
+
+            window.onConfigUpdate = (config) => {
+                canvas.style.background = config.colors.background;
+                player.r = config.player.radius;
+            };
+            canvas.style.background = CONFIG.colors.background;
+        }
+
+        function startGame() {
+            gameStarted = true;
+            gameOver = false;
+            gameScore = 0;
+            timeSinceStart = 0;
+            lastTime = performance.now();
+            enemies.length = 0;
+            coins.length = 0;
+            particles.length = 0;
+            player.x = W/2; player.y = H*0.75; player.vx = 0; player.vy = 0; player.canDash = true; player.dashing = false; player.dashTimer = 0; player.dashCD = 0;
+            enemySpawner.reset();
+            coinSpawner.reset();
+            requestAnimationFrame(gameLoop);
+        }
+
+        function resetGame() {
+            gameStarted = false;
+            gameOver = false;
+            enemies.length = 0;
+            coins.length = 0;
+            particles.length = 0;
+            player.vx = player.vy = 0;
+            player.canDash = true; player.dashing = false; player.dashTimer = 0; player.dashCD = 0;
+            gameScore = 0; timeSinceStart = 0;
+            drawStartScreen();
+        }
+
+        function endGame() {
+            gameStarted = false;
+            gameOver = true;
+            bestScore = Math.max(bestScore, Math.floor(gameScore));
+            localStorage.setItem('dash_best', String(bestScore));
+
+            // REQUIRED: Send final score
+            window.FarcadeSDK?.singlePlayer?.actions?.gameOver?.({ score: Math.floor(gameScore) });
+
+            drawGameOver();
+        }
+
+        // Spawners
+        const enemySpawner = {
+            t: 0,
+            interval: () => Math.max(300, CONFIG.enemy.spawnIntervalMs - timeSinceStart * 200 * CONFIG.gameplay.difficultyRamp),
+            reset() { this.t = 0; },
+            update(dt) {
+                this.t += dt;
+                const need = this.t > this.interval();
+                if (need) {
+                    this.t = 0;
+                    spawnEnemy();
+                }
+            }
+        };
+        const coinSpawner = {
+            t: 0,
+            reset() { this.t = 0; },
+            update(dt) {
+                this.t += dt;
+                const maxCoins = CONFIG.gameplay.maxCoins;
+                if (this.t > 1400 && coins.length < maxCoins) {
+                    this.t = 0;
+                    spawnCoin();
+                }
+            }
+        };
+
+        function spawnEnemy() {
+            // Spawn at random edge, move inward
+            const side = Math.floor(Math.random()*4);
+            const smin = CONFIG.enemy.speedMin + timeSinceStart * CONFIG.gameplay.difficultyRamp;
+            const smax = CONFIG.enemy.speedMax + timeSinceStart * CONFIG.gameplay.difficultyRamp * 1.5;
+            const speed = rand(smin, smax);
+            const size = rand(CONFIG.enemy.sizeMin, CONFIG.enemy.sizeMax);
+            let x, y;
+            if (side === 0) { x = -size; y = rand(0, H); }
+            else if (side === 1) { x = W + size; y = rand(0, H); }
+            else if (side === 2) { x = rand(0, W); y = -size; }
+            else { x = rand(0, W); y = H + size; }
+            const angle = Math.atan2(player.y - y, player.x - x);
+            enemies.push({ x, y, r: size, vx: Math.cos(angle)*speed, vy: Math.sin(angle)*speed });
+        }
+
+        function spawnCoin() {
+            const r = 7;
+            const x = rand(r+10, W - r - 10);
+            const y = rand(r+10, H - r - 10);
+            coins.push({ x, y, r, vx: 0, vy: 0 });
+        }
+
+        function dash() {
+            if (!gameStarted || gameOver) return;
+            if (!player.canDash || player.dashCD > 0) return;
+            const dx = pointer.x - player.x;
+            const dy = pointer.y - player.y;
+            const dist = Math.hypot(dx, dy) || 1;
+            const sp = CONFIG.player.dashSpeed;
+            player.vx = (dx / dist) * sp;
+            player.vy = (dy / dist) * sp;
+            player.dashing = true;
+            player.dashTimer = CONFIG.player.dashDurationMs;
+            player.canDash = false;
+            player.dashCD = CONFIG.player.dashCooldownMs;
+            makeBurst(player.x, player.y, 14, CONFIG.colors.playerDash);
+            playSfx(SND.dash);
+        }
+
+        function gameLoop(t) {
+            if (!gameStarted) return;
+            const dt = Math.min(50, t - lastTime || 16);
+            lastTime = t;
+            elapsed += dt;
+            timeSinceStart += dt/1000;
+
+            update(dt);
+            draw();
+
+            requestAnimationFrame(gameLoop);
+        }
+
+        function update(dt) {
+            // Score
+            gameScore += CONFIG.gameplay.scorePerSecond * (dt/1000);
+
+            // Player movement: slight friction unless dashing
+            const aimDx = pointer.x - player.x;
+            const aimDy = pointer.y - player.y;
+            const aimDist = Math.hypot(aimDx, aimDy) || 1;
+            const follow = CONFIG.player.speed * (dt/16);
+            if (!player.dashing) {
+                player.vx += (aimDx / aimDist) * follow;
+                player.vy += (aimDy / aimDist) * follow;
+                player.vx *= 0.90;
+                player.vy *= 0.90;
+            }
+
+            player.x += player.vx;
+            player.y += player.vy;
+            // Clamp inside playfield
+            player.x = Math.max(player.r, Math.min(W - player.r, player.x));
+            player.y = Math.max(player.r, Math.min(H - player.r, player.y));
+
+            if (player.dashing) {
+                player.dashTimer -= dt;
+                if (player.dashTimer <= 0) {
+                    player.dashing = false;
+                } else {
+                    // Emit trail
+                    if (CONFIG.ui.showParticles && Math.random() < 0.7) {
+                        particles.push({ x: player.x, y: player.y, r: rand(2,4), life: 180, col: CONFIG.colors.trail });
+                    }
+                }
+            } else if (!player.canDash) {
+                player.dashCD -= dt;
+                if (player.dashCD <= 0) {
+                    player.canDash = true;
+                    player.dashCD = 0;
+                }
+            }
+
+            // Enemies
+            for (let i = enemies.length - 1; i >= 0; i--) {
+                const e = enemies[i];
+                e.x += e.vx;
+                e.y += e.vy;
+                // Remove if far offscreen
+                if (e.x < -60 || e.x > W+60 || e.y < -60 || e.y > H+60) enemies.splice(i,1);
+            }
+            enemySpawner.update(dt);
+
+            // Coins with magnet effect
+            for (let i = coins.length - 1; i >= 0; i--) {
+                const c = coins[i];
+                const dx = player.x - c.x;
+                const dy = player.y - c.y;
+                const d = Math.hypot(dx, dy);
+                if (d < CONFIG.gameplay.magnetRange) {
+                    const f = CONFIG.gameplay.magnetStrength * (1 - d/CONFIG.gameplay.magnetRange);
+                    c.vx += (dx/d || 0) * f;
+                    c.vy += (dy/d || 0) * f;
+                }
+                c.x += c.vx; c.y += c.vy;
+                // collect
+                if (d < player.r + c.r) {
+                    coins.splice(i,1);
+                    gameScore += CONFIG.gameplay.coinScore;
+                    makeBurst(c.x, c.y, 10, CONFIG.colors.collectible);
+                    playSfx(SND.coin);
+                }
+            }
+            coinSpawner.update(dt);
+
+            // Collisions player-enemy
+            for (let i = 0; i < enemies.length; i++) {
+                const e = enemies[i];
+                const d = Math.hypot(player.x - e.x, player.y - e.y);
+                if (d < player.r + e.r - 1) {
+                    playSfx(SND.hit);
+                    makeBurst(player.x, player.y, 24, CONFIG.colors.enemy);
+                    endGame();
+                    return;
+                }
+            }
+
+            // Particles
+            for (let i = particles.length - 1; i >= 0; i--) {
+                const p = particles[i];
+                p.life -= dt;
+                p.r *= 0.985;
+                if (p.life <= 0 || p.r < 0.5) particles.splice(i,1);
+            }
+        }
+
+        function draw() {
+            // BG
+            ctx.fillStyle = CONFIG.colors.background;
+            ctx.fillRect(0,0,W,H);
+
+            // Subtle grid for depth
+            ctx.strokeStyle = '#ffffff10';
+            ctx.lineWidth = 1;
+            for (let y = 0; y <= H; y += 40) {
+                ctx.beginPath(); ctx.moveTo(0,y); ctx.lineTo(W,y); ctx.stroke();
+            }
+            for (let x = 0; x <= W; x += 40) {
+                ctx.beginPath(); ctx.moveTo(x,0); ctx.lineTo(x,H); ctx.stroke();
+            }
+
+            // Coins
+            for (const c of coins) {
+                drawCircle(c.x, c.y, c.r + Math.sin(elapsed*0.02 + c.x)*0.6, CONFIG.colors.collectible);
+                // highlight
+                ctx.beginPath();
+                ctx.arc(c.x, c.y, c.r*0.6, -Math.PI*0.1, Math.PI*0.6);
+                ctx.strokeStyle = '#fff8';
+                ctx.lineWidth = 2;
+                ctx.stroke();
+            }
+
+            // Enemies
+            ctx.fillStyle = CONFIG.colors.enemy;
+            for (const e of enemies) {
+                drawGlowCircle(e.x, e.y, e.r, CONFIG.colors.enemy);
+            }
+
+            // Player
+            const col = player.dashing ? CONFIG.colors.playerDash : CONFIG.colors.player;
+            drawGlowCircle(player.x, player.y, player.r, col);
+
+            // Particles
+            for (const p of particles) {
+                drawCircle(p.x, p.y, p.r, p.col);
+            }
+
+            // HUD
+            ctx.fillStyle = CONFIG.colors.text;
+            ctx.font = '20px system-ui, Arial';
+            ctx.textAlign = 'left';
+            ctx.fillText(`Score: ${Math.floor(gameScore)}`, 12, 28);
+            ctx.textAlign = 'right';
+            ctx.fillText(`Best: ${bestScore}`, W-12, 28);
+
+            // Dash cooldown ring
+            const cx = W/2, cy = H - 40, rr = 18;
+            ctx.globalAlpha = 0.9;
+            drawCircle(cx, cy, rr, '#ffffff10');
+            ctx.beginPath(); ctx.arc(cx, cy, rr-2, -Math.PI/2, -Math.PI/2 + 2*Math.PI*(1 - player.dashCD/Math.max(1, CONFIG.player.dashCooldownMs)));
+            ctx.strokeStyle = col;
+            ctx.lineWidth = 4; ctx.stroke();
+            ctx.globalAlpha = 1;
+        }
+
+        function drawStartScreen() {
+            // Clean background
+            ctx.fillStyle = CONFIG.colors.background;
+            ctx.fillRect(0,0,W,H);
+            ctx.fillStyle = CONFIG.colors.text;
+            ctx.textAlign = 'center';
+            ctx.font = '28px system-ui, Arial';
+            ctx.fillText('Dash & Dodge', W/2, H*0.32);
+            ctx.font = '16px system-ui, Arial';
+            ctx.fillStyle = '#ffffffcc';
+            ctx.fillText('Drag to aim. Tap or Space to DASH.', W/2, H*0.40);
+            ctx.fillText('Avoid red orbs. Collect coins.', W/2, H*0.46);
+
+            // Start button hint
+            ctx.fillStyle = '#ffffffaa';
+            ctx.fillRect(W/2-70, H*0.58-22, 140, 44);
+            ctx.fillStyle = '#000';
+            ctx.font = '18px system-ui, Arial';
+            ctx.fillText('Tap to Start', W/2, H*0.58+6);
+        }
+
+        function drawGameOver() {
+            ctx.fillStyle = '#000000aa';
+            ctx.fillRect(0,0,W,H);
+            ctx.textAlign = 'center';
+            ctx.fillStyle = CONFIG.colors.text;
+            ctx.font = '28px system-ui, Arial';
+            ctx.fillText('Game Over', W/2, H*0.40);
+            ctx.font = '18px system-ui, Arial';
+            ctx.fillText(`Score: ${Math.floor(gameScore)}`, W/2, H*0.48);
+            ctx.fillText(`Best: ${bestScore}`, W/2, H*0.54);
+            ctx.font = '16px system-ui, Arial';
+            ctx.fillStyle = '#ffffffcc';
+            ctx.fillText('Press Play Again in Farcade to retry', W/2, H*0.62);
+        }
+
+        // Utility drawing
+        function drawCircle(x,y,r, color) {
+            ctx.beginPath();
+            ctx.arc(x,y,r,0,Math.PI*2);
+            ctx.fillStyle = color;
+            ctx.fill();
+        }
+        function drawGlowCircle(x,y,r,color) {
+            ctx.save();
+            ctx.shadowColor = color;
+            ctx.shadowBlur = 20;
+            drawCircle(x,y,r,color);
+            ctx.restore();
+        }
+        function makeBurst(x,y,count,color) {
+            if (!CONFIG.ui.showParticles) return;
+            for (let i=0;i<count;i++) {
+                particles.push({ x, y, r: rand(1,3), life: rand(200,500), col: color });
+            }
+        }
+        function rand(a,b){ return a + Math.random()*(b-a); }
+
+        // Start the game
+        window.addEventListener('load', init);
+    </script>
+</body>
+
+<script>
+// Lightweight VFX overlay system: particles and sparkles drawn AFTER the game's own draw
+(function(){
+  let canvas, ctx;
+  let particles = [];
+  let lastT = 0;
+  let enabled = true;
+
+  function initRefs(){
+    if (!canvas || !ctx) {
+      canvas = document.getElementById('canvas') || document.querySelector('canvas');
+      if (canvas) ctx = canvas.getContext && canvas.getContext('2d');
+    }
+    return canvas && ctx;
+  }
+
+  function rand(min, max){ return Math.random() * (max - min) + min; }
+
+  function spawnBurst(x, y, color){
+    if (!enabled || !initRefs()) return;
+    const count = 22;
+    for (let i=0;i<count;i++){
+      const ang = Math.random() * Math.PI * 2;
+      const spd = rand(60, 220);
+      particles.push({
+        x, y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: rand(0.4, 0.9),
+        age: 0,
+        size: rand(1.5, 3.5),
+        color: color || 'rgba(255,215,0,1)'
+      });
+    }
+  }
+
+  function spawnSparkle(x, y){
+    if (!enabled || !initRefs()) return;
+    const count = 8;
+    for (let i=0;i<count;i++){
+      const ang = Math.random() * Math.PI * 2;
+      const spd = rand(40, 140);
+      particles.push({
+        x, y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd,
+        life: rand(0.25, 0.6),
+        age: 0,
+        size: rand(1.2, 2.4),
+        color: 'rgba(255,255,255,1)'
+      });
+    }
+  }
+
+  function toCanvasCoords(clientX, clientY){
+    if (!initRefs()) return {x: clientX, y: clientY};
+    const rect = canvas.getBoundingClientRect();
+    const x = (clientX - rect.left) * (canvas.width / rect.width);
+    const y = (clientY - rect.top) * (canvas.height / rect.height);
+    return {x, y};
+  }
+
+  function update(dt){
+    if (!initRefs()) return;
+    for (let i=particles.length-1;i>=0;i--){
+      const p = particles[i];
+      p.age += dt;
+      if (p.age >= p.life){ particles.splice(i,1); continue; }
+      p.vy += 500 * dt * 0.3;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+  }
+
+  function draw(){
+    if (!initRefs() || particles.length === 0) return;
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const p of particles){
+      const t = Math.max(0, 1 - (p.age / p.life));
+      const alpha = t*t;
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  const _raf = window.requestAnimationFrame.bind(window);
+  window.requestAnimationFrame = function(cb){
+    return _raf(function(t){
+      const dt = lastT ? Math.min(0.05, (t - lastT) / 1000) : 0;
+      lastT = t;
+      try { cb(t); } finally { update(dt); draw(); }
+    });
+  };
+
+  function pointerEvent(e){
+    const touch = e.touches && e.touches[0];
+    const cx = touch ? touch.clientX : e.clientX;
+    const cy = touch ? touch.clientY : e.clientY;
+    const pt = toCanvasCoords(cx, cy);
+    spawnSparkle(pt.x, pt.y);
+  }
+  window.addEventListener('pointerdown', pointerEvent, {passive:true});
+  window.addEventListener('touchstart', pointerEvent, {passive:true});
+
+  function tryHookGameOver(){
+    try {
+      const acts = window.FarcadeSDK && window.FarcadeSDK.singlePlayer && window.FarcadeSDK.singlePlayer.actions;
+      if (!acts || typeof acts.gameOver !== 'function') return;
+      if (acts.__vfxWrapped) return;
+      const orig = acts.gameOver.bind(acts);
+      acts.gameOver = function(payload){
+        try {
+          if (initRefs()) spawnBurst(canvas.width/2, canvas.height*0.45, 'rgba(255,100,50,1)');
+        } catch(_){ }
+        return orig(payload);
+      };
+      acts.__vfxWrapped = true;
+    } catch(_){}
+  }
+  if (document.readyState !== 'loading') tryHookGameOver();
+  window.addEventListener('load', function(){ initRefs(); tryHookGameOver(); });
+
+  window.addEventListener('message', function(e){
+    if (e && e.data && e.data.type === 'VFX_ENABLE') enabled = !!e.data.value;
+  });
+})();
+</script>
+</html></html>
